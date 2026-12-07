@@ -295,7 +295,10 @@ fun HomeScreen(
                     // GLES3) that reads the same colour prefs as the GL wave. The bundled still is the
                     // placeholder shown during GL startup and sits hidden behind the wave once it is up.
                     // Custom backgrounds below override all of this.
-                    if (LibraryBackground.flurry.value) {
+                    if (LibraryBackground.solid.value) {
+                        // One plain colour, nothing moving (issue #1094).
+                        LibrarySolidBackground(Modifier.fillMaxSize())
+                    } else if (LibraryBackground.flurry.value) {
                         // Flurry falls back to the 2D backdrop when GL cannot come up, as XmbGlView does.
                         var flurryGl by remember { mutableStateOf<Boolean?>(null) }
                         if (flurryGl == false) {
@@ -1197,10 +1200,11 @@ fun HomeScreen(
                 // Discs only: sets up the host:-loading ("quick load") layout for a game that
                 // wants one, by extracting this disc's files and pairing a modified ELF with it.
                 // Android cannot mount an ISO, so this is the only way the method is reachable
-                // here at all. An arcade game is not a disc either.
+                // here at all. An arcade game is not a disc either, nor is a playlist of discs.
                 if (!game.uri.toString().endsWith(".elf", ignoreCase = true) &&
                     !game.extension.equals("ELF", ignoreCase = true) &&
-                    game.extension != com.armsx2.arcade.Arcade.BADGE
+                    game.extension != com.armsx2.arcade.Arcade.BADGE &&
+                    game.discs.isEmpty()
                 ) {
                     GameMenuAction("⚡", str("games.quickLoad"), "game-menu.quickload") {
                         menuGame = null
@@ -1367,6 +1371,10 @@ fun HomeScreen(
         }
     }
 
+    if (com.armsx2.CoverSource.editing.value) {
+        CoverSourceSheet(onDismiss = { com.armsx2.CoverSource.editing.value = false })
+    }
+
     manageCategory?.let { category ->
         CategoryManageSheet(
             category = category,
@@ -1384,6 +1392,66 @@ fun HomeScreen(
                 manageCategory = null
             },
         )
+    }
+}
+
+/**
+ * Where covers are downloaded from (#1086): a GitHub repository laid out like xlenore's ps2-covers
+ * (owner/repo), or an address with {serial} in it; Default goes back to xlenore's.
+ */
+@Composable
+private fun CoverSourceSheet(onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(com.armsx2.CoverSource.custom.value) }
+    val ok = com.armsx2.CoverSource.valid(text)
+    com.armsx2.ui.common.PadModal(
+        key = "cover-source",
+        onDismiss = onDismiss,
+        alignment = Alignment.BottomCenter,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SectionTitle(str("covers.source"))
+                Text(
+                    str("covers.source.desc"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    isError = !ok,
+                    placeholder = { Text("xlenore/ps2-covers") },
+                    supportingText = if (ok) null else ({ Text(str("covers.source.invalid")) }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    androidx.compose.material3.TextButton(onClick = {
+                        com.armsx2.CoverSource.set("")
+                        onDismiss()
+                    }) { Text(str("covers.source.default")) }
+                    androidx.compose.material3.TextButton(
+                        enabled = ok,
+                        onClick = {
+                            com.armsx2.CoverSource.set(text)
+                            onDismiss()
+                        },
+                    ) { Text(str("action.save")) }
+                }
+            }
+        }
     }
 }
 
@@ -1834,6 +1902,17 @@ private fun LibraryOverflowMenu(
                 }
             }
         }
+        // Where covers come from (#1086): xlenore's, or another repository or address.
+        run {
+            val source = com.armsx2.CoverSource.custom.value
+            LibraryOverflowItem(
+                glyph = "\u2193",
+                label = str("covers.source"),
+                trailing = source.ifEmpty { str("covers.source.default") }.let { if (it.length > 20) it.take(19) + "\u2026" else it },
+            ) {
+                closeThen { com.armsx2.CoverSource.editing.value = true }
+            }
+        }
         LibraryOverflowItem(
             glyph = "A/あ",
             label = str("games.overflow.englishTitles"),
@@ -2119,44 +2198,7 @@ private fun GameMetadata(game: GameInfo) {
             Text("⏳ $played", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, maxLines = 1)
         }
         val ach = remember(game.serial, rev) { com.armsx2.PlayTime.achievements(game.serial) }
-        ach?.let { p ->
-            // Hardcore and softcore are different accomplishments on RetroAchievements — hardcore
-            // forbids save states, cheats and slow motion — so they get different treatment rather
-            // than being merged into one number. Lead with hardcore when any exists (it is the
-            // stricter figure), and only mention softcore separately when it is actually ahead.
-            val leadHardcore = p.hardcore > 0
-            val shown = if (leadHardcore) p.hardcore else p.softcore
-            val mastered = if (leadHardcore) p.masteredHardcore else p.masteredSoftcore
-            Text(
-                "🏆 $shown/${p.total}",
-                color = when {
-                    mastered && leadHardcore -> Color(0xFFFFC857)  // gold: mastered in hardcore
-                    mastered -> Color(0xFFB9C2CC)                  // silver: completed in softcore
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                fontSize = 11.sp,
-                maxLines = 1,
-            )
-            if (leadHardcore) {
-                Text(
-                    "HC",
-                    color = Color(0xFFFFC857),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                )
-            }
-            // Softcore ahead of hardcore: show what is still only earned in casual mode, so the gap
-            // is visible instead of the row silently under-reporting the collection.
-            if (leadHardcore && p.softcore > p.hardcore) {
-                Text(
-                    "+${p.softcore - p.hardcore} SC",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 9.sp,
-                    maxLines = 1,
-                )
-            }
-        }
+        ach?.let { com.armsx2.ui.common.AchievementProgressLabel(it) }
     }
 }
 
@@ -2244,7 +2286,7 @@ private fun GameCover(
     val coverRegion = com.armsx2.CoverRegionIndex.region.intValue
     val coverPins = com.armsx2.CoverRegionIndex.perGameGeneration.intValue
     val customCoverMap = LocalCustomCoverMap.current
-    val custom = remember(game.uri, customCoverMap) { CustomCovers.matchIn(customCoverMap, game) }
+    val custom = remember(game.uri, customCoverMap, CoverArtStyle.use3d.value) { CustomCovers.matchIn(customCoverMap, game) }
     // A save icon from the player's own memory cards, when Memory Card Covers is on. A cover set
     // by hand still wins; box art is what's left.
     val memcardOn = com.armsx2.memcard.MemcardCovers.enabled.value
