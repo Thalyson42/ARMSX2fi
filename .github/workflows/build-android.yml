@@ -6,6 +6,12 @@
 #
 # Runs on every push to the branch below and by hand (Actions > Android APK > Run workflow,
 # once this file is also on the default branch).
+#
+# Signing: every build is signed with the same key, so a new APK installs over the previous
+# one without an uninstall. The key is platforms/android/ci/armsx2-release.jks.b64, and its
+# password is the repository secret ANDROID_KEYSTORE_PASSWORD (GitHub > Settings > Secrets and
+# variables > Actions). Without that secret the build still runs, but is signed with a debug
+# key that is new on every runner, and it will not install over an earlier build.
 name: Android APK
 
 on:
@@ -56,8 +62,36 @@ jobs:
       - name: Install Rust Android target
         run: rustup target add aarch64-linux-android
 
+      # build.gradle.kts signs the release with armsx2_keystore.properties when that file exists
+      # (storeFile is relative to platforms/android). The step fails if the password is wrong.
+      - name: Prepare the signing key
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::warning title=Signing key password missing::ANDROID_KEYSTORE_PASSWORD is not set. This APK is signed with a throwaway key and will not install over an earlier build."
+            exit 0
+          fi
+          base64 -d ci/armsx2-release.jks.b64 > ci/armsx2-release.jks
+          keytool -list -keystore ci/armsx2-release.jks -storepass "$KEYSTORE_PASSWORD" | grep -q PrivateKeyEntry
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            ci/armsx2-release.jks "$KEYSTORE_PASSWORD" armsx2 "$KEYSTORE_PASSWORD" \
+            > armsx2_keystore.properties
+          echo "Signing key ready."
+
       - name: Build github release APK
         run: ./gradlew :app:assembleGithubRelease --stacktrace
+
+      # The certificate fingerprint must be the same in every build, or the APK cannot update
+      # the one installed.
+      - name: Show the signing certificate
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)
+          [ -n "$APKSIGNER" ] || { echo "apksigner not found"; exit 0; }
+          for f in $(find app/build/outputs/apk -name '*.apk'); do
+            echo "$f"
+            "$APKSIGNER" verify --print-certs "$f" | grep -E 'Signer #1 certificate (DN|SHA-256)' || true
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
